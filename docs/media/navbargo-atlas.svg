@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 300" width="1200" height="300" role="img" aria-labelledby="title desc">
+  <title id="title">NavBarGo</title>
+  <desc id="desc">钴蓝色等高线环绕着中央的书签箭头和 NavBarGo 字标，一条金色虚线穿过两侧的地形。</desc>
+  <defs>
+    <linearGradient id="sea" x2="1" y2=".34" gradientUnits="objectBoundingBox">
+      <stop stop-color="#183c86"/><stop offset=".43" stop-color="#102753"/><stop offset=".65" stop-color="#122950"/><stop offset="1" stop-color="#224d9b"/>
+    </linearGradient>
+    <pattern id="grid" width="30" height="30" patternUnits="userSpaceOnUse">
+      <circle cx="15" cy="15" r="1.1" fill="#b1cfff" opacity=".27"/>
+    </pattern>
+    <path id="contour" vector-effect="non-scaling-stroke" d="M-115-45C-97-92-51-71-22-95 12-124 48-117 63-81 75-49 122-63 135-26 152 14 103 27 92 57 81 90 47 71 24 91-16 126-54 105-62 78-72 45-122 55-135 22-149-13-128-14-115-45Z"/>
+    <g id="relief" fill="none" stroke="currentColor" stroke-width="1.1">
+      <use href="#contour" xlink:href="#contour" transform="scale(0.320)" stroke-width="1.9"/>
+      <use href="#contour" xlink:href="#contour" transform="scale(0.405)"/>
+      <use href="#contour" xlink:href="#contour" transform="scale(0.490)"/>
+      <use href="#contour" xlink:href="#contour" transform="scale(0.575)"/>
+      <use href="#contour" xlink:href="#contour" transform="scale(0.660)"/>
+      <use href="#contour" xlink:href="#contour" transform="scale(0.745)" stroke-width="1.9"/>
+      <use href="#contour" xlink:href="#contour" transform="scale(0.830)"/>
+      <use href="#contour" xlink:href="#contour" transform="scale(0.915)"/>
+      <use href="#contour" xlink:href="#contour" transform="scale(1.000)"/>
+      <use href="#contour" xlink:href="#contour" transform="scale(1.085)"/>
+      <use href="#contour" xlink:href="#contour" transform="scale(1.170)" stroke-width="1.9"/>
+      <use href="#contour" xlink:href="#contour" transform="scale(1.255)"/>
+      <use href="#contour" xlink:href="#contour" transform="scale(1.340)"/>
+      <use href="#contour" xlink:href="#contour" transform="scale(1.425)"/>
+      <use href="#contour" xlink:href="#contour" transform="scale(1.510)"/>
+      <use href="#contour" xlink:href="#contour" transform="scale(1.595)" stroke-width="1.9"/>
+      <use href="#contour" xlink:href="#contour" transform="scale(1.680)"/>
+      <use href="#contour" xlink:href="#contour" transform="scale(1.765)"/>
+      <use href="#contour" xlink:href="#contour" transform="scale(1.850)"/>
+    </g>
+    <g id="pin" fill="#ffcf82" stroke="#182f59" stroke-width="2.5"><circle r="5.5"/></g>
+  </defs>
+  <rect width="1200" height="300" rx="18" fill="url(#sea)"/>
+  <clipPath id="edge"><rect width="1200" height="300" rx="18"/></clipPath>
+  <g clip-path="url(#edge)">
+    <rect width="1200" height="300" fill="url(#grid)"/>
+    <g color="#7baaff" opacity=".58"><use xlink:href="#relief" transform="translate(45 225) rotate(-21) scale(1.24 .94)"/></g>
+    <g color="#8bb6ff" opacity=".66"><use xlink:href="#relief" transform="translate(1155 63) rotate(161) scale(1.19 1.04)"/></g>
+    <g fill="none" stroke="#ffcf82" stroke-width="2" stroke-linecap="round" stroke-dasharray="1 7">
+      <path d="M-8 134 Q49 129 101 91T209 80Q247 100 277 89T337 53"/>
+      <path d="M868 248Q925 182 967 202T1052 197Q1102 152 1171 166T1219 113"/>
+    </g>
+    <use xlink:href="#pin" x="101" y="91"/><use xlink:href="#pin" x="337" y="53"/><use xlink:href="#pin" x="868" y="248"/><use xlink:href="#pin" x="1052" y="197"/>
+    <g transform="translate(568 45)">
+      <rect x="-5" y="-5" width="74" height="74" rx="21" fill="none" stroke="#a7c9ff" opacity=".48"/>
+      <rect width="64" height="64" rx="15" fill="#2455d6"/>
+      <path fill="white" d="M15 16h22V9l15 14-15 14v-8h-5v22l-8.5-6-8.5 6z"/>
+    </g>
+    <text x="600" y="206" text-anchor="middle" font-family="Segoe UI,Helvetica,Arial,sans-serif" font-size="98" font-weight="700" letter-spacing="-6" fill="#f8fbff">NavBarGo</text>
+    <g fill="none" stroke="#81a4db"><path d="M546 240h39m30 0h39"/><path d="m600 235 5 5-5 5-5-5Z" fill="#ffcf82" stroke="none"/></g>
+  </g>
+</svg>
