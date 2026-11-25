@@ -1,0 +1,12 @@
+{
+  "name": "navbargo",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/build.mjs",
+    "test:views": "npm run build && node tests/bookmark-views.browser.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.65.1",
+    "typescript": "^6.0.0"
+  }
+}

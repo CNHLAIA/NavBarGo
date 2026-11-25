@@ -1,0 +1,12 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "none",
+    "strict": true,
+    "noEmitOnError": true,
+    "ignoreDeprecations": "6.0",
+    "rootDir": "web",
+    "outDir": "dist/web"
+  },
+  "include": ["web/api.ts"]
+}

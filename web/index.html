@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NavBarGo · 我的收藏</title>
+  <link rel="icon" type="image/svg+xml" sizes="any" href="/assets/brand.svg">
+  <link rel="icon" type="image/png" sizes="16x16" href="/assets/favicon-16.png">
+  <link rel="stylesheet" href="/assets/styles.css">
+  <script src="/assets/api.js" defer></script>
+  <script src="/assets/transfer.js" defer></script>
+  <script src="/assets/library.js" defer></script>
+  <script src="/assets/view-state.js" defer></script>
+  <script src="/assets/interactions.js" defer></script>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar" id="sidebar" aria-label="收藏导航">
+      <a class="brand" href="#home"><span class="brand-icon" aria-hidden="true"></span>NavBarGo</a>
+      <nav id="nav" aria-label="页面"></nav>
+      <section class="sidebar-folders" aria-labelledby="folder-label">
+        <div class="folder-heading"><h2 id="folder-label">文件夹</h2><button class="icon-button" id="new-folder" title="新建文件夹" aria-label="新建文件夹" type="button">＋</button></div>
+        <nav id="folder-nav" aria-label="文件夹"></nav>
+      </section>
+      <div class="sidebar-tools">
+        <button id="transfer-open" type="button">导入 / 导出</button>
+        <button id="extension-open" type="button">浏览器扩展授权</button>
+        <button id="logout" type="button">退出登录</button>
+      </div>
+    </aside>
+    <div id="sidebar-resizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" aria-controls="sidebar" aria-label="调整侧栏宽度" title="拖动调整宽度，双击恢复默认" tabindex="0"></div>
+    <button id="scrim" class="scrim" type="button" aria-label="关闭侧栏" hidden></button>
+    <main>
+      <header class="toolbar">
+        <button id="toggle-nav" class="icon-button mobile-menu" aria-controls="sidebar" aria-expanded="false" aria-label="打开侧栏" type="button">☰</button>
+        <span id="location" class="location"></span>
+        <div class="search-wrap">
+          <label class="search-launch" id="search-launch">
+            <span class="search-icon" aria-hidden="true"></span>
+            <input id="search" type="search" placeholder="搜索全部收藏" autocomplete="off" aria-label="搜索全部收藏" role="combobox" aria-autocomplete="list" aria-controls="suggestions" aria-expanded="false">
+            <kbd aria-hidden="true">Ctrl K</kbd>
+          </label>
+          <div id="suggestions" class="suggestions" role="listbox" aria-label="搜索建议" hidden></div>
+        </div>
+        <div class="toolbar-actions">
+          <button class="secondary toolbar-refresh" id="refresh" type="button" aria-label="刷新书签" title="刷新书签"><span aria-hidden="true">↻</span></button>
+          <button class="primary" id="add" type="button"><span aria-hidden="true">＋</span><span>新增书签</span></button>
+        </div>
+      </header>
+      <div id="view" class="workspace"><p role="status">正在读取收藏…</p></div>
+    </main>
+  </div>
+  <dialog id="bookmark-dialog" aria-labelledby="dialog-title">
+    <form id="bookmark-form" class="editor"></form>
+  </dialog>
+  <div id="bookmark-preview" class="bookmark-preview" role="tooltip" hidden>
+    <strong></strong>
+    <p class="preview-url"></p>
+    <p class="preview-path"></p>
+    <p class="preview-note"></p>
+  </div>
+  <div id="card-menu" class="card-menu" hidden></div>
+  <p class="toast" id="toast" role="status" hidden></p>
+</body>
+</html>
