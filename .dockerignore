@@ -1,0 +1,16 @@
+.git
+.env
+data
+dist
+node_modules
+demo-temp
+docs
+openspec
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+.env.*
+compose.override.yaml
+data-before-restore-*
+backups

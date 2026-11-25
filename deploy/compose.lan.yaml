@@ -1,0 +1,4 @@
+services:
+  navbargo:
+    ports:
+      - "${NAVBARGO_LAN_IP:?set NAVBARGO_LAN_IP}:${NAVBARGO_PORT:-8080}:8080"
