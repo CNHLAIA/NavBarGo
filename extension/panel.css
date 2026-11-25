@@ -1,0 +1,18 @@
+[hidden] { display: none !important; }
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 300px; padding: 20px; color: #262626; background: #fff; font: 15px system-ui, sans-serif; }
+main { max-width: 485px; margin: 0 auto; }
+h1 { margin: 0 0 14px; font-size: 22px; }
+form, label { display: grid; gap: 8px; }
+form { gap: 11px; }
+p { margin: 0; color: #555; overflow-wrap: anywhere; }
+input, select, button { font: inherit; border: 1px solid #d2d2d2; border-radius: 7px; padding: 8px; min-width: 0; }
+button { color: #fff; background: #262626; cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; }
+#status { margin-top: 12px; }
+#status[data-error] { color: #a12428; }
+#authorization-status { padding: 8px 10px; border-radius: 7px; background: #f2f2f2; font-weight: 600; }
+#authorization-status[data-state="authorized"] { background: #e9f5ed; color: #225536; }
+#authorization-status[data-state="expired"] { background: #fff2f1; color: #a12428; }
+.links { display: flex; gap: 14px; margin-top: 13px; }
+a { color: inherit; }

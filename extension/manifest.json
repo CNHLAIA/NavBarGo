@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "NavBarGo",
+  "description": "通过右键菜单将当前网页或链接收藏到 NavBarGo。",
+  "version": "1.4.1",
+  "icons": { "16": "icon-16.png", "32": "icon-32.png", "48": "icon-48.png", "128": "icon-128.png" },
+  "permissions": ["activeTab", "alarms", "contextMenus", "scripting", "storage"],
+  "optional_host_permissions": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
+  "background": { "service_worker": "background.js" },
+  "action": {
+    "default_title": "NavBarGo",
+    "default_popup": "panel.html",
+    "default_icon": { "16": "toolbar-16.png", "32": "toolbar-32.png" }
+  },
+  "options_ui": { "page": "panel.html", "open_in_tab": true }
+}
