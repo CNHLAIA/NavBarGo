@@ -1,0 +1,14 @@
+/data/
+/dist/
+/node_modules/
+/.env
+/docs/bookmarks_*.html
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+/.env.*
+!/.env.example
+/compose.override.yaml
+/data-before-restore-*/
+/backups/
