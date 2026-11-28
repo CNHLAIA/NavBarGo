@@ -509,7 +509,7 @@ async function openExtensionAccess() {
   const existing = keys.map((key) => `<div class="section-head">
     <span>${escapeHtml(key.name)}</span><button class="secondary danger" type="button" data-command="revoke-key" data-id="${escapeHtml(key.id)}">撤销</button>
   </div>`).join("");
-  const note = onPublicPage ? "未检测到可一键授权的扩展。安装或更新后，刷新网页。" : "请在 HTTPS 实例中打开扩展授权，或生成授权码手动填写。";
+  const note = onPublicPage ? "未检测到可一键授权的扩展。若直接加载源码目录，请先在扩展面板启用此实例的一键授权，再刷新网页。也可以生成授权码手动填写。" : "请在 HTTPS 实例中打开扩展授权，或生成授权码手动填写。";
   modal("浏览器扩展授权", `<p id="browser-authorization" class="dialog-copy" role="status">${connected ? "正在检查当前浏览器的授权…" : note}</p>
     <a class="section-link" href="/api/extension/package" download>下载扩展包</a>
     ${existing}<label>扩展名称<input name="name" maxlength="60" value="${connected ? "此浏览器" : ""}" placeholder="例如 家里的 Chrome" required></label>

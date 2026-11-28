@@ -1,5 +1,9 @@
 "use strict";
 
+// A packaged extension can be bound to one exact HTTPS origin, including its port.
+const pairingGlob = chrome.runtime.getManifest().content_scripts?.[0]?.include_globs?.[0];
+const packagedPairingOrigin = pairingGlob ? new URL(pairingGlob).origin : null;
+
 function instanceOrigin(input) {
   const url = new URL(input.trim());
   const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";

@@ -4,6 +4,9 @@ const status = document.querySelector("#status");
 const settingsForm = document.querySelector("#settings");
 const authorizationStatus = document.querySelector("#authorization-status");
 const siteLink = document.querySelector("#open-site");
+const pagePairing = settingsForm.elements.pagePairing;
+document.querySelector("#page-pairing-option").hidden = Boolean(packagedPairingOrigin);
+document.querySelector("#page-pairing-hint").hidden = Boolean(packagedPairingOrigin);
 
 function report(message, error = false) {
   status.hidden = false;
@@ -45,6 +48,7 @@ async function configure() {
   async function displayConfiguration(config, verified = false) {
     current = config;
     settingsForm.elements.origin.value = config?.origin || "";
+    pagePairing.checked = Boolean(config?.pagePairing);
     settingsForm.elements.token.placeholder = config?.token ? "同一实例可留空" : "";
     showSite(config);
     displayState(config?.token ? "checking" : "unconfigured");
@@ -69,6 +73,10 @@ async function configure() {
     event.preventDefault();
     void withButton(settingsForm, async () => {
       const origin = instanceOrigin(settingsForm.elements.origin.value);
+      const enablePagePairing = !packagedPairingOrigin && pagePairing.checked;
+      if (enablePagePairing && !origin.startsWith("https://")) {
+        throw new Error("一键授权需要 HTTPS 实例");
+      }
       const token = settingsForm.elements.token.value.trim() || (current?.origin === origin ? current.token : "");
       const required = permissionFor(origin);
       if (!await chrome.permissions.request({ origins: [required] })) {
@@ -81,12 +89,16 @@ async function configure() {
         throw error;
       }
       const previous = current;
-      const config = { origin, token };
+      const config = enablePagePairing ? { origin, token, pagePairing: true } : { origin, token };
       await chrome.storage.local.set({ configuration: config });
       if (previous && permissionFor(previous.origin) !== required) {
         await releaseSitePermission(permissionFor(previous.origin));
       }
       settingsForm.elements.token.value = "";
+      if (enablePagePairing || previous?.pagePairing) {
+        const reply = await chrome.runtime.sendMessage({ type: "navbargo-refresh-pairing" });
+        if (!reply?.ok) throw new Error(reply?.error || "无法更新网页一键授权设置，请重试");
+      }
       await displayConfiguration(config, Boolean(token));
       report("设置已保存");
     });

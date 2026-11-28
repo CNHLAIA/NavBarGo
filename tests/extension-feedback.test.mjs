@@ -9,10 +9,33 @@ function extension(fetch, executeScript, pairingOrigin = null) {
   const event = { addListener() {} };
   const session = {};
   const menus = new Map();
+  const scripts = new Map();
+  const grantedOrigins = new Set();
+  const panelURL = "chrome-extension://test/panel.html";
+
+  function sendMessage(message, sender) {
+    return new Promise(resolve => {
+      if (receiveMessage(message, sender, resolve) !== true) resolve(undefined);
+    });
+  }
+
   const action = { setBadgeText() {}, setBadgeBackgroundColor() {}, setTitle() {} };
   const chrome = {
-    action, permissions: { remove: async () => true }, scripting: { executeScript },
+    action,
+    permissions: {
+      contains: async ({ origins }) => origins.every(origin => grantedOrigins.has(origin)),
+      remove: async ({ origins }) => origins.every(origin => grantedOrigins.delete(origin)),
+    },
+    scripting: {
+      executeScript,
+      getRegisteredContentScripts: async ({ ids }) => ids.map(id => scripts.get(id)).filter(Boolean),
+      registerContentScripts: async values => values.forEach(script => scripts.set(script.id, script)),
+      updateContentScripts: async values => values.forEach(script => scripts.set(script.id, script)),
+      unregisterContentScripts: async ({ ids }) => ids.forEach(id => scripts.delete(id)),
+    },
     runtime: {
+      getURL: () => panelURL,
+      sendMessage: message => sendMessage(message, { url: panelURL }),
       getManifest: () => pairingOrigin ? {
         host_permissions: ["https://nav.example.test/*"],
         content_scripts: [{ include_globs: [pairingOrigin + "/*"] }],
@@ -42,7 +65,8 @@ function extension(fetch, executeScript, pairingOrigin = null) {
   const context = vm.createContext({ chrome, fetch, URL, AbortSignal, TextEncoder, importScripts: (...names) => names.forEach(load) });
   load("background.js");
   const tab = { id: 9, url: "https://page.test/" };
-  return { context, load, chrome, receiveMessage, configuration: () => configuration,
+  return { context, load, chrome, receiveMessage, sendMessage, scripts, grantedOrigins,
+    configuration: () => configuration,
     save: (info, fields) => context.captureFromMenu(
       { menuItemId: "navbargo-inbox", pageUrl: tab.url, ...info }, { ...tab, ...fields },
     ),
@@ -200,6 +224,26 @@ test("only the configured top-level origin can pair, including its port", async 
   assert.equal(env.configuration().origin, origin);
 });
 
+function loadSettingsPanel(env) {
+  let submit;
+  const button = {};
+  const form = { elements: { origin: {}, token: {}, pagePairing: {} }, querySelector: () => button,
+    addEventListener(_, listener) { submit = listener; } };
+  const elements = { "#settings": form, "#status": { toggleAttribute() {} },
+    "#authorization-status": { dataset: {} }, "#open-site": {},
+    "#page-pairing-option": {}, "#page-pairing-hint": {} };
+  env.context.document = { querySelector: selector => elements[selector] };
+  env.chrome.permissions.request = async ({ origins }) => {
+    for (const origin of origins) env.grantedOrigins.add(origin);
+    return true;
+  };
+  env.load("panel.js");
+  return {
+    elements, fields: form.elements,
+    submit() { submit({ preventDefault() {} }); },
+  };
+}
+
 test("generic package accepts manual setup and uses it for the next capture", async () => {
   const origin = "https://other.example.test";
   const urls = [];
@@ -207,29 +251,76 @@ test("generic package accepts manual setup and uses it for the next capture", as
     urls.push(url);
     return Response.json(options.method === "GET" ? [] : { id: "saved" });
   }, async () => []);
-  assert.equal(env.receiveMessage({ type: "navbargo-pairing", origin, action: "detect" },
-    { origin, frameId: 0 }, assert.fail), undefined);
-  let submit;
-  const button = {};
-  const form = { elements: { origin: {}, token: {} }, querySelector: () => button,
-    addEventListener(_, listener) { submit = listener; } };
-  const elements = { "#settings": form, "#status": { toggleAttribute() {} },
-    "#authorization-status": { dataset: {} }, "#open-site": {} };
-  env.context.document = { querySelector: selector => elements[selector] };
-  env.chrome.permissions.request = async ({ origins }) => {
-    assert.deepEqual(Array.from(origins), [origin + "/*"]);
-    return true;
-  };
-  env.load("panel.js");
+  const detect = () => env.sendMessage({ type: "navbargo-pairing", origin, action: "detect" }, { origin, frameId: 0 });
+  assert.equal(await detect(), null);
+  const panel = loadSettingsPanel(env);
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(form.elements.origin.value, "https://example.test");
-  form.elements.origin.value = origin;
-  form.elements.token.value = "fixture";
-  submit({ preventDefault() {} });
+  assert.equal(panel.fields.origin.value, "https://example.test");
+  panel.fields.origin.value = origin;
+  panel.fields.token.value = "fixture";
+  panel.submit();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(env.configuration().origin, origin);
-  assert.equal(elements["#authorization-status"].dataset.state, "authorized");
+  assert.equal(panel.elements["#authorization-status"].dataset.state, "authorized");
+  assert.deepEqual([...env.grantedOrigins], [origin + "/*"]);
+  assert.equal(await detect(), null);
+  assert.equal(env.scripts.size, 0);
   await env.save();
   assert.equal(urls.at(-1), origin + "/api/extension/bookmarks");
   assert.equal(env.session.lastCapture.error, false);
+});
+
+test("generic settings enable pairing only for the explicitly selected HTTPS origin", async () => {
+  const origin = "https://nav.example.test:8443";
+  const hostPermission = "https://nav.example.test/*";
+  const env = extension(async url => {
+    assert.equal(url, origin + "/api/extension/folders");
+    return Response.json([]);
+  }, async () => []);
+  env.chrome.storage.local.set({ configuration: null });
+  const panel = loadSettingsPanel(env);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(panel.elements["#page-pairing-option"].hidden, false);
+  panel.fields.origin.value = origin;
+  panel.fields.token.value = "";
+  panel.fields.pagePairing.checked = true;
+  panel.submit();
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(env.configuration().origin, origin);
+  assert.equal(env.configuration().token, "");
+  assert.equal(env.configuration().pagePairing, true);
+  assert.deepEqual([...env.grantedOrigins], [hostPermission]);
+  const [script] = env.scripts.values();
+  assert.deepEqual(Array.from(script.matches), [hostPermission]);
+  assert.deepEqual(Array.from(script.js), ["pairing.js"]);
+  const frame = { origin, frameId: 0 };
+  const send = (action, sender = frame, address = sender.origin) => env.sendMessage(
+    { type: "navbargo-pairing", action, origin: address, token: "authorized-token" }, sender,
+  );
+  assert.equal((await send("detect")).state, "ready");
+  assert.equal(await send("authorize", { origin: "https://nav.example.test", frameId: 0 }), null);
+  assert.equal(await send("authorize", { origin: "https://else.example.test", frameId: 0 }), null);
+  assert.equal(await send("authorize", { origin, frameId: 2 }), undefined);
+  assert.equal(await send("authorize", frame, "https://else.example.test"), undefined);
+  assert.equal(env.configuration().token, "");
+
+  assert.equal((await send("authorize")).state, "authorized");
+  assert.equal(env.configuration().token, "authorized-token");
+  assert.equal(env.configuration().pagePairing, true);
+  env.grantedOrigins.delete(hostPermission);
+  assert.equal(await send("detect"), null);
+  assert.equal(await send("authorize"), null);
+  await env.context.refreshSourcePairing();
+  assert.equal(env.scripts.size, 0);
+  env.grantedOrigins.add(hostPermission);
+  await env.context.refreshSourcePairing();
+  assert.equal(env.scripts.size, 1);
+
+  // Turning the option off also disables a bridge that has already been injected.
+  env.chrome.storage.local.set({ configuration: { origin, token: "authorized-token" } });
+  await env.context.refreshSourcePairing();
+  assert.equal(env.scripts.size, 0);
+  assert.equal(await send("detect"), null);
+  assert.equal(env.configuration().token, "authorized-token");
 });

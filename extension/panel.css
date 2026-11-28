@@ -5,6 +5,7 @@ main { max-width: 485px; margin: 0 auto; }
 h1 { margin: 0 0 14px; font-size: 22px; }
 form, label { display: grid; gap: 8px; }
 form { gap: 11px; }
+.option { display: flex; align-items: center; }
 p { margin: 0; color: #555; overflow-wrap: anywhere; }
 input, select, button { font: inherit; border: 1px solid #d2d2d2; border-radius: 7px; padding: 8px; min-width: 0; }
 button { color: #fff; background: #262626; cursor: pointer; }

@@ -15,7 +15,7 @@ npm run test:views
 
 ## 为自己的实例打包扩展
 
-默认 ZIP 位于 `dist/web/navbargo-extension.zip`，可手动连接实例。若需要从网页一键授权，在构建时指定完整的 HTTPS 来源：
+默认 ZIP 位于 `dist/web/navbargo-extension.zip`，也可以直接加载源码 `extension` 目录。两种安装方式均可在扩展面板[为所选 HTTPS 实例启用一键授权](bookmarks.md)。也可在构建时绑定完整的 HTTPS 来源，让该实例直接检测到扩展。
 
 ```sh
 go run ./cmd/pack-extension -pairing-origin https://nav.example.org

@@ -2,36 +2,74 @@
 
 importScripts("shared.js", "feedback.js");
 
-// The build also restricts script injection to this exact origin, including its port.
-const pairingGlob = chrome.runtime.getManifest().content_scripts?.[0]?.include_globs?.[0];
-const pairingOrigin = pairingGlob ? new URL(pairingGlob).origin : null;
+const sourcePairingScript = "navbargo-source-pairing";
+let pairingUpdate = Promise.resolve();
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (!pairingOrigin || message?.type !== "navbargo-pairing" || sender.frameId !== 0 ||
-      sender.origin !== pairingOrigin || message.origin !== pairingOrigin) return;
+  if (message?.type === "navbargo-refresh-pairing" &&
+      sender.url === chrome.runtime.getURL("panel.html")) {
+    refreshSourcePairing().then(
+      () => respond({ ok: true }),
+      (error) => respond({ error: error.message }),
+    );
+    return true;
+  }
+  if (message?.type !== "navbargo-pairing" || sender.frameId !== 0 ||
+      sender.origin !== message.origin ||
+      (packagedPairingOrigin && sender.origin !== packagedPairingOrigin)) return;
   pairFromPage(message).then(
-    (state) => respond({ state }),
+    (state) => respond(state ? { state } : null),
     (error) => respond({ error: error.message }),
   );
   return true;
 });
 
-async function pairFromPage({ action, token }) {
+async function sourcePairingOrigin(config) {
+  if (packagedPairingOrigin || !config?.pagePairing || !config.origin?.startsWith("https://")) return null;
+  return await chrome.permissions.contains({ origins: [permissionFor(config.origin)] }) ? config.origin : null;
+}
+
+function refreshSourcePairing() {
+  pairingUpdate = pairingUpdate.catch(() => {}).then(async () => {
+    const origin = await sourcePairingOrigin(await settings());
+    const filter = { ids: [sourcePairingScript] };
+    const [registered] = await chrome.scripting.getRegisteredContentScripts(filter);
+    if (!origin) {
+      if (registered) await chrome.scripting.unregisterContentScripts(filter);
+      return;
+    }
+    // Match patterns omit ports. Incoming messages are checked against the exact origin.
+    const match = permissionFor(origin);
+    if (registered?.matches?.[0] === match) return;
+    const script = { id: sourcePairingScript, matches: [match], js: ["pairing.js"], runAt: "document_start" };
+    if (registered) await chrome.scripting.updateContentScripts([script]);
+    else await chrome.scripting.registerContentScripts([script]);
+  });
+  return pairingUpdate;
+}
+
+async function pairFromPage({ action, origin, token }) {
+  const current = await settings();
+  const allowed = packagedPairingOrigin || await sourcePairingOrigin(current);
+  if (!allowed || origin !== allowed) return null;
   if (action === "detect") return "ready";
   if (action === "sync-folders") {
     await refreshMenus();
     return "ready";
   }
-  if (action === "status") {
-    const current = await settings();
-    return authorizationState(current?.origin === pairingOrigin ? current : null);
-  }
+  if (action === "status") return authorizationState(current?.origin === allowed ? current : null);
   if (action !== "authorize" || typeof token !== "string" || !token || token.length > 256) {
     throw new Error("扩展授权请求无效");
   }
-  const next = { origin: pairingOrigin, token };
+  const next = packagedPairingOrigin ? { origin, token } : { origin, token, pagePairing: true };
   await fetchFolders(next);
+  if (!packagedPairingOrigin && !await sourcePairingOrigin(current)) {
+    throw new Error("站点权限已更改，请重新授权");
+  }
   const previous = await settings();
+  if (!packagedPairingOrigin && (
+    !previous?.pagePairing || previous.origin !== origin || previous.token !== current.token
+  )) throw new Error("扩展设置已更改，请重新授权");
   await chrome.storage.local.set({ configuration: next });
   if (previous && previous.origin !== next.origin) {
     await releaseSitePermission(permissionFor(previous.origin));
@@ -54,13 +92,24 @@ chrome.alarms.onAlarm.addListener(({ name }) => {
   if (name === folderSyncAlarm) void refreshMenus();
 });
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && changes.configuration) void refreshMenus();
+  if (area !== "local" || !changes.configuration) return;
+  void refreshMenus();
+  const { oldValue, newValue } = changes.configuration;
+  if (oldValue?.pagePairing !== newValue?.pagePairing ||
+      (newValue?.pagePairing && oldValue?.origin !== newValue.origin)) {
+    restoreSourcePairing();
+  }
 });
 chrome.contextMenus.onClicked.addListener((info, tab) => { void captureFromMenu(info, tab); });
 
 function startMenus() {
   void chrome.alarms.create(folderSyncAlarm, { periodInMinutes: 0.5 });
   void refreshMenus(true);
+  restoreSourcePairing();
+}
+
+function restoreSourcePairing() {
+  void refreshSourcePairing().catch((error) => console.warn("NavBarGo pairing:", error.message));
 }
 
 function refreshMenus(force = false) {

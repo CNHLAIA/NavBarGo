@@ -9,7 +9,11 @@
       <p id="authorization-status" role="status"></p>
       <label>实例地址<input name="origin" type="url" placeholder="https://nav.example.com" required></label>
       <label>扩展授权码<input name="token" type="password" autocomplete="off"></label>
-      <p>在已登录的网页打开「浏览器扩展授权」，可直接授权或获取授权码。</p>
+      <label class="option" id="page-pairing-option" hidden>
+        <input name="pagePairing" type="checkbox"> 允许此实例一键授权
+      </label>
+      <p id="page-pairing-hint" hidden>授权码可留空。保存后刷新实例网页，再打开「浏览器扩展授权」。</p>
+      <p>也可以在实例网页生成授权码，再填到上方。</p>
       <button type="submit">保存设置</button>
     </form>
     <p id="status" role="status" hidden></p>
