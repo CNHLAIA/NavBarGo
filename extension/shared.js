@@ -25,15 +25,16 @@ async function settings() {
   return configuration || null;
 }
 
-async function checkAuthorization(config) {
-  const folders = await callInstance(config, "/api/extension/folders");
+async function fetchFolders(config) {
+  const { value: folders, headers } = await callInstance(config, "/api/extension/folders");
   if (!Array.isArray(folders)) throw new Error("实例返回的目录格式无效");
+  return { folders, supportsIconURL: headers.get("NavBarGo-Bookmark-Icon-URL") === "1" };
 }
 
 async function authorizationState(config) {
   if (!config?.token) return "unconfigured";
   try {
-    await checkAuthorization(config);
+    await fetchFolders(config);
     return "authorized";
   } catch (error) {
     return error.status === 401 ? "expired" : "unverified";
@@ -58,5 +59,5 @@ async function callInstance(config, path, item) {
     error.status = response.status;
     throw error;
   }
-  return value;
+  return { value, headers: response.headers };
 }

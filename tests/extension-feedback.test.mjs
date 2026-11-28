@@ -8,6 +8,7 @@ function extension(fetch, executeScript, pairingOrigin = null) {
   let configuration = { origin: "https://example.test", token: "test" };
   const event = { addListener() {} };
   const session = {};
+  const menus = new Map();
   const action = { setBadgeText() {}, setBadgeBackgroundColor() {}, setTitle() {} };
   const chrome = {
     action, permissions: { remove: async () => true }, scripting: { executeScript },
@@ -18,21 +19,34 @@ function extension(fetch, executeScript, pairingOrigin = null) {
       } : {},
       onMessage: { addListener(listener) { receiveMessage = listener; } }, onInstalled: event, onStartup: event,
     },
-    alarms: { onAlarm: event }, contextMenus: { onClicked: event },
+    alarms: { onAlarm: event },
+    contextMenus: {
+      onClicked: event,
+      create: (menu, callback) => { menus.set(menu.id, menu); callback(); },
+      removeAll: () => menus.clear(),
+    },
     storage: {
       onChanged: event,
       local: {
         get: () => ({ configuration }),
         set: value => { configuration = value.configuration; },
       },
-      session: { get: () => session, set: value => Object.assign(session, value) },
+      session: {
+        get: () => session,
+        set: value => Object.assign(session, value),
+        remove: key => { delete session[key]; },
+      },
     },
   };
   const load = name => vm.runInContext(readFileSync(new URL("../extension/" + name, import.meta.url), "utf8"), context);
-  const context = vm.createContext({ chrome, fetch, URL, AbortSignal, importScripts: (...names) => names.forEach(load) });
+  const context = vm.createContext({ chrome, fetch, URL, AbortSignal, TextEncoder, importScripts: (...names) => names.forEach(load) });
   load("background.js");
   const tab = { id: 9, url: "https://page.test/" };
-  return { context, load, chrome, receiveMessage, configuration: () => configuration, save: () => context.captureFromMenu({ menuItemId: "navbargo-inbox", pageUrl: tab.url }, tab), session };
+  return { context, load, chrome, receiveMessage, configuration: () => configuration,
+    save: (info, fields) => context.captureFromMenu(
+      { menuItemId: "navbargo-inbox", pageUrl: tab.url, ...info }, { ...tab, ...fields },
+    ),
+    session, menus };
 }
 
 test("waits for confirmation and delivers feedback only to the original document", async () => {
@@ -70,17 +84,102 @@ for (const [label, response, expected] of [
 ]) {
   test(`restricted page preserves the ${label} result without retrying the save`, async () => {
     let requests = 0;
-    const { save, session } = extension(async (_url, options) => {
-      if (options.method === "GET") return Response.json([]);
+    const { context, save, session } = extension(async (_url, options) => {
+      if (options.method === "GET") {
+        return Response.json([], { headers: { "NavBarGo-Bookmark-Icon-URL": "1" } });
+      }
+      assert.equal(JSON.parse(options.body).icon, "https://cdn.example.test/icon.png");
       requests++;
       return response();
     }, async () => { throw new Error("Restricted page"); });
-    await save();
+    await context.refreshMenus();
+    await save({}, { favIconUrl: "https://cdn.example.test/icon.png" });
     assert.equal(requests, 1);
     assert.equal(session.lastCapture.message, expected);
     assert.equal(session.lastCapture.error, label !== "saved");
   });
 }
+
+test("folder sync records icon URL support for each instance without rebuilding unchanged menus", async () => {
+  const originalOrigin = "https://example.test";
+  const otherOrigin = "https://other.example.test";
+  const folder = { id: "work", name: "Work", parent: "" };
+  let advertiseSupport = false;
+  const env = extension(async url => {
+    const { origin } = new URL(url);
+    return Response.json([folder], origin === originalOrigin && advertiseSupport
+      ? { headers: { "NavBarGo-Bookmark-Icon-URL": "1" } }
+      : {});
+  }, async () => []);
+  assert.equal(env.session.folderMenu, undefined);
+  await env.context.refreshMenus();
+  assert.equal(env.session.folderMenu.supportsIconURL, false);
+  const originalMenu = env.menus.get("navbargo-save-folder-work");
+  assert.ok(originalMenu);
+
+  advertiseSupport = true;
+  await env.context.refreshMenus();
+  assert.equal(env.session.folderMenu.supportsIconURL, true);
+  assert.equal(env.menus.get(originalMenu.id), originalMenu);
+  advertiseSupport = false;
+  await env.context.refreshMenus();
+  assert.equal(env.session.folderMenu.supportsIconURL, false);
+  assert.equal(env.menus.get(originalMenu.id), originalMenu);
+
+  advertiseSupport = true;
+  await env.context.refreshMenus();
+  env.chrome.storage.local.set({ configuration: { origin: otherOrigin, token: "another" } });
+  await env.context.refreshMenus();
+  assert.equal(env.session.folderMenu.origin, otherOrigin);
+  assert.equal(env.session.folderMenu.supportsIconURL, false);
+});
+
+test("capture saves only a usable icon URL reported for the current page and supported instance", async () => {
+  const posts = [];
+  const folder = { id: "work", name: "Work", parent: "" };
+  const env = extension(async (address, options) => {
+    const url = new URL(address);
+    if (options.method === "GET") {
+      assert.equal(url.pathname, "/api/extension/folders");
+      return Response.json([folder], { headers: { "NavBarGo-Bookmark-Icon-URL": "1" } });
+    }
+    assert.equal(url.pathname, "/api/extension/bookmarks");
+    posts.push(JSON.parse(options.body));
+    return Response.json({ id: "saved" });
+  }, async () => []);
+
+  const favicon = "https://cdn.example.test/icon.png?size=32&theme=dark";
+  const save = async (info, tab, expected) => {
+    const count = posts.length;
+    await env.save(info, tab);
+    assert.equal(posts.length, count + 1);
+    assert.equal(env.session.lastCapture.error, false);
+    assert.deepEqual(posts.at(-1), expected);
+  };
+  const current = { url: "https://page.test/", title: "Current page", folder: "" };
+  const tab = { favIconUrl: favicon, title: current.title };
+  await save({}, tab, current);
+  await env.context.refreshMenus();
+  await save({}, tab, { ...current, icon: favicon });
+  await save({ menuItemId: "navbargo-save-folder-work" }, tab, { ...current, icon: favicon, folder: "work" });
+  await save({ linkUrl: "https://another.test/" }, tab, { url: "https://another.test/", title: "", folder: "" });
+  await save({ pageUrl: "https://another.test/" }, tab, { ...current, url: "https://another.test/" });
+
+  for (const favIconUrl of [undefined, "file:///logo.png", "https://", "/favicon.ico", "https:///logo.png",
+    "https://user:secret@cdn.example.test/logo.png", "https://cdn.example.test/" + "a".repeat(8192),
+    "https://cdn.example.test/" + "图".repeat(3000)]) {
+    await save({}, { ...tab, favIconUrl }, current);
+  }
+
+  const longURL = "https://page.test/" + "a".repeat(8100);
+  const longIcon = "https://cdn.example.test/" + "a".repeat(8100);
+  const longTitle = "Page title ".repeat(36);
+  await save({ pageUrl: longURL }, { url: longURL, favIconUrl: longIcon, title: longTitle },
+    { url: longURL, title: longTitle, folder: "" });
+
+  env.chrome.storage.local.set({ configuration: { origin: "https://other.example.test", token: "another" } });
+  await save({}, tab, current);
+});
 
 test("only the configured top-level origin can pair, including its port", async () => {
   const origin = "https://nav.example.test:8443";

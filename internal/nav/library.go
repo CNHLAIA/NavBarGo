@@ -86,6 +86,18 @@ func normalizeURL(value string) (string, error) {
 	return parsed.String(), nil
 }
 
+func capturedIconURL(value string) string {
+	normalized, err := normalizeURL(value)
+	if err != nil {
+		return ""
+	}
+	parsed, err := url.Parse(normalized)
+	if err != nil || parsed.User != nil {
+		return ""
+	}
+	return strings.TrimSpace(value)
+}
+
 func validIcon(value string) bool {
 	if value == "" {
 		return true

@@ -408,19 +408,23 @@ func (app *App) extensionFolders(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	w.Header().Set("NavBarGo-Bookmark-Icon-URL", "1")
 	writeJSON(w, http.StatusOK, folders)
 }
 
 func (app *App) extensionBookmark(w http.ResponseWriter, r *http.Request) {
-	var request struct{ URL, Title, Folder string }
+	var request struct{ URL, Title, Folder, Icon string }
 	if !readJSON(w, r, &request, 16<<10) {
 		return
 	}
-	id := rand.Text()
-	_, err := app.store.mutate(r.Context(), command{Kind: "create-bookmark", Item: Bookmark{ID: id, URL: request.URL, Title: request.Title, Folder: request.Folder}})
+	item := Bookmark{
+		ID: rand.Text(), URL: request.URL, Title: request.Title, Folder: request.Folder,
+		Icon: capturedIconURL(request.Icon),
+	}
+	_, err := app.store.mutate(r.Context(), command{Kind: "create-bookmark", Item: item})
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]string{"id": id})
+	writeJSON(w, http.StatusCreated, map[string]string{"id": item.ID})
 }

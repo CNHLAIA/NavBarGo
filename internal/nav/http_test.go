@@ -95,7 +95,20 @@ func TestPublicOwnerAndExtension(t *testing.T) {
 		check(send("POST", path, "{}", "", "", first), 403)
 	}
 	check(send("GET", "/api/library/export", "", "", bearer, nil), 401)
-	check(send("GET", "/api/extension/folders", "", "", bearer, nil), 200)
+	unauthorizedFolders := send("GET", "/api/extension/folders", "", "", "", nil)
+	check(unauthorizedFolders, http.StatusUnauthorized)
+	if unauthorizedFolders.Header().Get("NavBarGo-Bookmark-Icon-URL") != "" {
+		t.Fatal("unauthorized directory response unexpectedly advertises icon support")
+	}
+	foldersResponse := send("GET", "/api/extension/folders", "", "", bearer, nil)
+	check(foldersResponse, http.StatusOK)
+	var folders []Folder
+	if err := json.Unmarshal(foldersResponse.Body.Bytes(), &folders); err != nil || folders == nil || len(folders) != 0 {
+		t.Fatalf("unexpected extension folders response: %s, %v", foldersResponse.Body, err)
+	}
+	if foldersResponse.Header().Get("NavBarGo-Bookmark-Icon-URL") != "1" {
+		t.Fatal("missing bookmark icon URL support marker")
+	}
 	item := `{"url":"https://example.com/a?k=one&v=two","title":"A&B <cite>","folder":""}`
 	check(send("POST", "/api/extension/bookmarks", item, "", bearer, nil), 201)
 	check(send("POST", "/api/extension/bookmarks", item, "", bearer, nil), 422)
@@ -145,6 +158,66 @@ func TestPublicOwnerAndExtension(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(send("GET", "/api/library", "", "", "", second), 401)
+}
+
+func TestExtensionBookmarkIconURL(t *testing.T) {
+	ctx := t.Context()
+	store := openTestStore(t, t.TempDir())
+	_, token, err := store.issueExtensionKey(ctx, "extension test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const origin = "https://nav.example.test"
+	handler, err := Handler(store, fstest.MapFS{}, origin, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := func(item map[string]string, want int) {
+		t.Helper()
+		body, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodPost, origin+"/api/extension/bookmarks", strings.NewReader(string(body))).WithContext(ctx)
+		request.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != want {
+			t.Fatalf("save %s returned %d, want %d: %s", item["url"], response.Code, want, response.Body)
+		}
+	}
+
+	const favicon = "https://cdn.example.test/mark.png?size=32&theme=dark"
+	save(map[string]string{"url": "https://page.example.test/valid", "icon": favicon}, http.StatusCreated)
+	save(map[string]string{"url": "https://page.example.test/valid", "icon": "https://cdn.example.test/other.png"}, http.StatusUnprocessableEntity)
+	save(map[string]string{"url": "https://page.example.test/old-extension"}, http.StatusCreated)
+	longUnicodeIcon := "https://cdn.example.test/" + strings.Repeat("图", 2000) + ".png"
+	save(map[string]string{"url": "https://page.example.test/unicode", "icon": longUnicodeIcon}, http.StatusCreated)
+	for path, icon := range map[string]string{
+		"malformed":   "https://",
+		"relative":    "/favicon.ico",
+		"data":        "data:image/png;base64,YQ==",
+		"credentials": "https://user:pass@cdn.example.test/mark.png",
+		"oversize":    "https://cdn.example.test/" + strings.Repeat("a", 8192),
+	} {
+		save(map[string]string{"url": "https://page.example.test/" + path, "icon": icon}, http.StatusCreated)
+	}
+	snapshot, err := store.Snapshot(ctx)
+	if err != nil || len(snapshot.Library.Bookmarks) != 8 {
+		t.Fatalf("unexpected saved bookmarks: %+v, %v", snapshot, err)
+	}
+	for _, bookmark := range snapshot.Library.Bookmarks {
+		want := ""
+		switch bookmark.URL {
+		case "https://page.example.test/valid":
+			want = favicon
+		case "https://page.example.test/unicode":
+			want = longUnicodeIcon
+		}
+		if bookmark.Icon != want {
+			t.Errorf("bookmark %s has icon %q, want %q", bookmark.URL, bookmark.Icon, want)
+		}
+	}
 }
 
 func TestLANAndPublicLogin(t *testing.T) {

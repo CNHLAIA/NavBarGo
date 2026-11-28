@@ -30,7 +30,7 @@ async function pairFromPage({ action, token }) {
     throw new Error("扩展授权请求无效");
   }
   const next = { origin: pairingOrigin, token };
-  await checkAuthorization(next);
+  await fetchFolders(next);
   const previous = await settings();
   await chrome.storage.local.set({ configuration: next });
   if (previous && previous.origin !== next.origin) {
@@ -43,6 +43,9 @@ const rootMenu = "navbargo-save";
 const inboxMenu = "navbargo-inbox";
 const folderMenuPrefix = "navbargo-save-folder-";
 const folderSyncAlarm = "navbargo-folder-sync";
+const bookmarkBodyLimit = 16 * 1024;
+const iconURLLimit = 8192;
+const utf8 = new TextEncoder();
 let menuUpdate = Promise.resolve();
 
 chrome.runtime.onInstalled.addListener(startMenus);
@@ -80,20 +83,26 @@ async function updateMenus(force) {
   const config = await settings();
   const { folderMenu } = await chrome.storage.session.get("folderMenu");
   let folders = [];
+  let supportsIconURL = false;
   if (config?.token) {
     try {
-      folders = await callInstance(config, "/api/extension/folders");
-      if (!Array.isArray(folders)) throw new Error("实例返回的目录格式无效");
+      ({ folders, supportsIconURL } = await fetchFolders(config));
     } catch (error) {
       if (!force && folderMenu?.origin === config.origin && error.status !== 401) return;
-      folders = [];
     }
   }
   const origin = config?.origin || "";
   const signature = JSON.stringify(folders.map(({ id, name, parent }) => [id, name, parent]));
-  if (!force && folderMenu?.origin === origin && folderMenu.signature === signature) return;
+  const nextFolderMenu = { origin, signature, supportsIconURL };
   const current = await settings();
   if (config?.origin !== current?.origin || config?.token !== current?.token) return;
+
+  if (!force && folderMenu?.origin === origin && folderMenu.signature === signature) {
+    if (folderMenu.supportsIconURL !== supportsIconURL) {
+      await chrome.storage.session.set({ folderMenu: nextFolderMenu });
+    }
+    return;
+  }
 
   const children = new Map();
   for (const folder of folders) {
@@ -119,7 +128,19 @@ async function updateMenus(force) {
   await createMenu(rootMenu, "收藏到 NavBarGo");
   await createMenu(inboxMenu, "未归类", rootMenu);
   await addFolders("", rootMenu);
-  await chrome.storage.session.set({ folderMenu: { origin, signature } });
+  await chrome.storage.session.set({ folderMenu: nextFolderMenu });
+}
+
+function capturedIconURL(value) {
+  if (typeof value !== "string" || value.length > iconURLLimit ||
+      !/^https?:\/\/[^/?#\\]/i.test(value) || /\p{Cc}/u.test(value)) return "";
+  try {
+    const icon = new URL(value);
+    if (icon.username || icon.password || utf8.encode(value).length > iconURLLimit) return "";
+    return value;
+  } catch {
+    return "";
+  }
 }
 
 async function captureFromMenu(info, tab) {
@@ -135,7 +156,14 @@ async function captureFromMenu(info, tab) {
     const config = await settings();
     const { folderMenu } = await chrome.storage.session.get("folderMenu");
     if (!inbox && folderMenu?.origin !== config?.origin) throw new Error("目录正在更新，请重试");
-    const saved = await callInstance(config, "/api/extension/bookmarks", { url, title: info.linkUrl ? "" : tab?.title || "", folder });
+    const item = { url, title: info.linkUrl ? "" : tab?.title || "", folder };
+    if (!info.linkUrl && url === tab?.url && folderMenu?.origin === config?.origin && folderMenu?.supportsIconURL) {
+      const icon = capturedIconURL(tab.favIconUrl);
+      if (icon && utf8.encode(JSON.stringify({ ...item, icon })).length <= bookmarkBodyLimit) {
+        item.icon = icon;
+      }
+    }
+    const { value: saved } = await callInstance(config, "/api/extension/bookmarks", item);
     if (!saved?.id) throw new Error("无法确认收藏结果，请检查连接");
     result = { message: "收藏成功", error: false };
   } catch (error) {

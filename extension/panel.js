@@ -75,7 +75,7 @@ async function configure() {
         throw new Error("需要允许访问所配置的实例");
       }
       try {
-        if (token) await checkAuthorization({ origin, token });
+        if (token) await fetchFolders({ origin, token });
       } catch (error) {
         if (!current || permissionFor(current.origin) !== required) await releaseSitePermission(required);
         throw error;
