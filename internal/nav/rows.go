@@ -50,50 +50,62 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version == 1 {
+	if version == 2 {
 		return nil
 	}
-	if version != 0 {
+	if version != 0 && version != 1 {
 		return fmt.Errorf("unsupported schema version %d", version)
 	}
-	if _, err = tx.ExecContext(ctx, rowSchema); err != nil {
-		return err
+	if version == 0 {
+		if _, err = tx.ExecContext(ctx, rowSchema); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, iconSchema); err != nil {
+			return err
+		}
+		var legacy bool
+		if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='library')").Scan(&legacy); err != nil {
+			return err
+		}
+		if legacy {
+			var old Snapshot
+			var payload []byte
+			if err = tx.QueryRowContext(ctx, "SELECT revision,payload FROM library WHERE id=1").Scan(&old.Revision, &payload); err != nil {
+				return err
+			}
+			if err = json.Unmarshal(payload, &old.Library); err != nil {
+				return err
+			}
+			if err = validateLibrary(&old.Library); err != nil {
+				return err
+			}
+			if err = replaceRows(ctx, tx, old, false); err != nil {
+				return err
+			}
+			copied, err := rowSnapshot(ctx, tx)
+			if err != nil {
+				return err
+			}
+			var original Library
+			if err = json.Unmarshal(payload, &original); err != nil {
+				return err
+			}
+			if copied.Revision != old.Revision || !reflect.DeepEqual(copied.Library, original) {
+				return errors.New("migrated records differ from legacy library")
+			}
+			if _, err = tx.ExecContext(ctx, "DROP TABLE library"); err != nil {
+				return err
+			}
+		}
+	} else {
+		if _, err = tx.ExecContext(ctx, iconSchema); err != nil {
+			return err
+		}
+		if err = backfillIconStates(ctx, tx); err != nil {
+			return err
+		}
 	}
-	var legacy bool
-	if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='library')").Scan(&legacy); err != nil {
-		return err
-	}
-	if legacy {
-		var old Snapshot
-		var payload []byte
-		if err = tx.QueryRowContext(ctx, "SELECT revision,payload FROM library WHERE id=1").Scan(&old.Revision, &payload); err != nil {
-			return err
-		}
-		if err = json.Unmarshal(payload, &old.Library); err != nil {
-			return err
-		}
-		if err = validateLibrary(&old.Library); err != nil {
-			return err
-		}
-		if err = replaceRows(ctx, tx, old); err != nil {
-			return err
-		}
-		copied, err := rowSnapshot(ctx, tx)
-		if err != nil {
-			return err
-		}
-		var original Library
-		if err = json.Unmarshal(payload, &original); err != nil {
-			return err
-		}
-		if copied.Revision != old.Revision || !reflect.DeepEqual(copied.Library, original) {
-			return errors.New("migrated records differ from legacy library")
-		}
-		if _, err = tx.ExecContext(ctx, "DROP TABLE library"); err != nil {
-			return err
-		}
-	}
-	if _, err = tx.ExecContext(ctx, "PRAGMA user_version=1"); err != nil {
+	if _, err = tx.ExecContext(ctx, "PRAGMA user_version=2"); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -195,11 +207,21 @@ func putBookmark(ctx context.Context, tx *sql.Tx, b Bookmark, pos int64) error {
 
 const positionStep = 1024
 
-func replaceRows(ctx context.Context, tx *sql.Tx, s Snapshot) error {
+func replaceRows(ctx context.Context, tx *sql.Tx, s Snapshot, preserveIcons bool) error {
 	if recordBytes(s.Library) > maxBody-1024 {
 		return invalidLibrary{errors.New("收藏数据已超出大小限制")}
 	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM bookmarks; DELETE FROM folders; DELETE FROM pins;"); err != nil {
+	if preserveIcons {
+		if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS temp._saved_icon_states;
+CREATE TEMP TABLE _saved_icon_states AS
+SELECT b.id, b.url, coalesce(i.value,'') AS icon, s.generation, s.cleared, s.png, s.version, s.embedded_version
+FROM bookmarks b
+JOIN icon_states s ON s.id=b.id
+LEFT JOIN icons i ON i.id=b.id`); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM bookmarks; DELETE FROM folders; DELETE FROM pins; DELETE FROM icon_states;"); err != nil {
 		return err
 	}
 	for index, f := range s.Library.Folders {
@@ -214,6 +236,23 @@ func replaceRows(ctx context.Context, tx *sql.Tx, s Snapshot) error {
 	}
 	for index, id := range s.Library.Pins {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO pins VALUES(?,?)", id, (index+1)*positionStep); err != nil {
+			return err
+		}
+	}
+	if preserveIcons {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO icon_states(id,generation,cleared,png,version,embedded_version)
+SELECT saved.id, saved.generation, saved.cleared, saved.png, saved.version, saved.embedded_version
+FROM temp._saved_icon_states saved
+JOIN bookmarks b ON b.id=saved.id
+LEFT JOIN icons i ON i.id=saved.id
+WHERE b.url=saved.url AND coalesce(i.value,'')=saved.icon;
+DROP TABLE temp._saved_icon_states;`); err != nil {
+			return err
+		}
+	}
+	for _, b := range s.Library.Bookmarks {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO icon_states(id,generation,cleared,png,version,embedded_version) VALUES(?,?,0,NULL,'',?)`,
+			b.ID, newIconToken(), embeddedIconVersion(b.Icon)); err != nil {
 			return err
 		}
 	}

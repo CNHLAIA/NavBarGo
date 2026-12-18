@@ -30,7 +30,7 @@ func (s *Store) importItems(ctx context.Context, in importRequest) (importResult
 	if in.Overwrite && len(in.Folders)+len(in.Bookmarks) == 0 {
 		return out, invalid("没有可导入的内容")
 	}
-	state, err := s.update(ctx, func(state *Snapshot) error {
+	state, err := s.updateWithMode(ctx, !in.Overwrite, func(state *Snapshot) error {
 		if state.Revision != *in.Revision {
 			return errConflict
 		}

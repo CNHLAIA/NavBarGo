@@ -16,7 +16,8 @@ import (
 )
 
 type Store struct {
-	db *sql.DB
+	db                *sql.DB
+	maxIconCacheBytes int64
 }
 
 func Open(ctx context.Context, directory string) (*Store, error) {
@@ -74,6 +75,10 @@ func (store *Store) Snapshot(ctx context.Context) (Snapshot, error) {
 }
 
 func (store *Store) update(ctx context.Context, apply func(*Snapshot) error) (Snapshot, error) {
+	return store.updateWithMode(ctx, true, apply)
+}
+
+func (store *Store) updateWithMode(ctx context.Context, preserveIcons bool, apply func(*Snapshot) error) (Snapshot, error) {
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Snapshot{}, err
@@ -87,7 +92,7 @@ func (store *Store) update(ctx context.Context, apply func(*Snapshot) error) (Sn
 		return Snapshot{}, err
 	}
 	state.Revision++
-	if err = replaceRows(ctx, tx, state); err != nil {
+	if err = replaceRows(ctx, tx, state, preserveIcons); err != nil {
 		return Snapshot{}, err
 	}
 	return state, tx.Commit()

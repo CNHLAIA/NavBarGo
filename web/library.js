@@ -57,7 +57,35 @@ function safeUrl(value) {
 }
 
 function isEmbeddedIcon(value) {
-  return /^data:image\/(?:png|jpeg|gif|webp|x-icon|vnd\.microsoft\.icon);base64,[a-z0-9+/]+={0,2}$/i.test(value);
+  return typeof value === "string" &&
+    /^data:image\/(?:png|jpeg|gif|webp|x-icon|vnd\.microsoft\.icon);base64,[a-z0-9+/]+={0,2}$/i.test(value);
+}
+
+function isSafeIconVersion(value) {
+  return typeof value === "string" && /^[A-Za-z0-9_-]+$/.test(value);
+}
+
+function isSafeBookmarkId(id) {
+  return typeof id === "string" && id.length > 0 && id !== "." && id !== ".." && !/[\\/]/.test(id);
+}
+
+function hasEmbeddedBookmarkIcon(bookmark) {
+  if (!bookmark || typeof bookmark.icon !== "string") return false;
+  return isEmbeddedIcon(bookmark.icon) || (isSafeBookmarkId(bookmark.id) && bookmark.icon === "/api/icons/" + bookmark.id);
+}
+
+function localIconSrc(bookmark) {
+  if (!bookmark) return "";
+  if (isSafeBookmarkId(bookmark.id) && isSafeIconVersion(bookmark.iconVersion)) {
+    return `/api/icons/${encodeURIComponent(bookmark.id)}?v=${bookmark.iconVersion}`;
+  }
+  if (typeof bookmark.icon === "string") {
+    if (isEmbeddedIcon(bookmark.icon)) return bookmark.icon;
+    if (isSafeBookmarkId(bookmark.id) && bookmark.icon === "/api/icons/" + bookmark.id) {
+      return `/api/icons/${encodeURIComponent(bookmark.id)}`;
+    }
+  }
+  return "";
 }
 
 function safeIcon(value) {
@@ -145,9 +173,10 @@ function renderNavigation(active) {
 }
 
 function siteBadge(bookmark) {
-  const initials = Array.from(bookmark.title).slice(0, 2).join("").toUpperCase();
-  const image = isEmbeddedIcon(bookmark.icon) || (bookmark.id && bookmark.icon === "/api/icons/" + bookmark.id)
-    ? `<img class="site-favicon" src="${escapeHtml(bookmark.icon)}" alt="" loading="lazy" decoding="async">`
+  const initials = Array.from(bookmark.title || "").slice(0, 2).join("").toUpperCase();
+  const src = localIconSrc(bookmark);
+  const image = src
+    ? `<img class="site-favicon" src="${escapeHtml(src)}" alt="" loading="lazy" decoding="async">`
     : "";
   return `<span class="site-badge" aria-hidden="true">
     <span class="site-badge-label">${escapeHtml(initials)}</span>

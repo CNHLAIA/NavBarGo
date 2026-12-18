@@ -111,8 +111,13 @@ function patchChildren(parent, desired) {
     }
     if (old !== cursor) parent.insertBefore(old, cursor);
     if (old.nodeType === 1) {
-      if (old.classList.contains("has-favicon") && next.classList.contains("site-badge") &&
-          old.querySelector("img")?.getAttribute("src") === next.querySelector("img")?.getAttribute("src")) next.classList.add("has-favicon");
+      if (old.classList.contains("has-favicon") && next.classList.contains("site-badge")) {
+        const oldImg = old.querySelector("img");
+        const nextSrc = next.querySelector("img")?.getAttribute("src");
+        if (nextSrc && oldImg?.getAttribute("src") === nextSrc && (!oldImg.complete || oldImg.naturalWidth > 0)) {
+          next.classList.add("has-favicon");
+        }
+      }
       for (const attr of old.getAttributeNames()) if (!next.hasAttribute(attr)) old.removeAttribute(attr);
       for (const attr of next.attributes) if (old.getAttribute(attr.name) !== attr.value) old.setAttribute(attr.name, attr.value);
       if (old.matches('input[type="checkbox"]')) old.checked = next.checked;
@@ -140,21 +145,25 @@ function requireView() {
   if (!pageData || loadedKey !== routeParams(pendingOffset).toString()) throw new Error("请等当前收藏视图加载完成");
 }
 
-async function writeChange(write, {preview, message, foldersChanged = false, reload = true} = {}) {
+async function writeChange(write, {preview, message, foldersChanged = false, reload = true, expectedRevision} = {}) {
   requireView();
   if (saving) throw new Error("上一项修改正在保存，请稍后重试");
   saving = true;
   const before = pageData;
+  const targetRevision = expectedRevision ?? before.revision;
   const previousCollapsed = library.collapsed;
   const originalKey = loadedKey;
   const generation = ++requestNumber;
   try {
     await sessionReady;
+    if (expectedRevision !== undefined && (before.revision !== expectedRevision || revision !== expectedRevision)) {
+      throw new Error("收藏已更新，请重新打开并确认");
+    }
     if (before.revision !== revision || originalKey !== routeParams(pendingOffset).toString()) throw new Error("视图已更新，请重新操作");
     if (preview) preview();
     let result;
     try {
-      result = await write(before.revision);
+      result = await write(targetRevision);
     } catch (error) {
       if (preview && pageData.revision === before.revision && loadedKey === originalKey && originalKey === routeParams(pendingOffset).toString()) {
         setCollapsed(previousCollapsed);
@@ -192,6 +201,11 @@ function sendCommand(command, options) {
 function refreshLibrary() {
   pageCache.clear();
   resetSelection();
+  return loadView({force: true, offset: pendingOffset});
+}
+
+function reloadIconsView() {
+  pageCache.clear();
   return loadView({force: true, offset: pendingOffset});
 }
 

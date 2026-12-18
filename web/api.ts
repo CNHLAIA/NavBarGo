@@ -1,8 +1,11 @@
 type Folder = { id: string; name: string; parent: string; emoji?: string };
-type Bookmark = { id: string; title: string; url: string; folder: string; note?: string; icon?: string };
+type Bookmark = { id: string; title: string; url: string; folder: string; note?: string; icon?: string; iconVersion?: string };
 type LibraryData = { folders: Folder[]; bookmarks: Bookmark[]; pins: string[] };
 type BookmarkView = LibraryData & { revision: number; route: string; counts: Record<string, number>; total: number; inbox: number; matchedFolders: string[]; bookmarkCount: number; resultCount: number; offset: number };
 type ExtensionKey = { id: string; name: string; created: number };
+type IconJobPreview = { candidates: number; existing: number; cleared: number; digest: string };
+type IconJobStatus = "idle" | "running" | "completed" | "interrupted";
+type IconJob = { id?: string; status: IconJobStatus; total?: number; succeeded?: number; skipped?: number; failed?: number; reasons?: Record<string, number> };
 
 class RequestError extends Error {
   constructor(public readonly status: number, message: string) {
@@ -48,5 +51,10 @@ const navAPI = (() => {
     keys: () => request<ExtensionKey[]>("/api/extension-keys"),
     issueKey: (name: string) => request<ExtensionKey & { token: string }>("/api/extension-keys", "POST", { name }),
     revokeKey: (id: string) => request<void>("/api/extension-keys/" + encodeURIComponent(id), "DELETE"),
+    iconJobPreview: () => request<IconJobPreview>("/api/icon-jobs/preview"),
+    startIconJob: (digest: string) => request<IconJob>("/api/icon-jobs", "POST", { digest }),
+    iconJobCurrent: () => request<IconJob>("/api/icon-jobs/current"),
+    refreshIcon: (id: string, revision: number) =>
+      request<{ iconVersion: string }>("/api/icons/" + encodeURIComponent(id) + "/refresh", "POST", { revision }),
   };
 })();

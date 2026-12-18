@@ -3,7 +3,6 @@ package nav
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -13,6 +12,11 @@ import (
 
 const pageSize = 48
 
+type viewBookmark struct {
+	Bookmark
+	IconVersion string `json:"iconVersion,omitempty"`
+}
+
 type viewResult struct {
 	Revision       int64          `json:"revision"`
 	Route          string         `json:"route"`
@@ -20,12 +24,29 @@ type viewResult struct {
 	Counts         map[string]int `json:"counts"`
 	Total          int            `json:"total"`
 	Inbox          int            `json:"inbox"`
-	Bookmarks      []Bookmark     `json:"bookmarks"`
+	Bookmarks      []viewBookmark `json:"bookmarks"`
 	Pins           []string       `json:"pins"`
 	MatchedFolders []string       `json:"matchedFolders"`
 	BookmarkCount  int            `json:"bookmarkCount"`
 	ResultCount    int            `json:"resultCount"`
 	Offset         int            `json:"offset"`
+}
+
+func listViewBookmarks(ctx context.Context, db reader, query string, args ...any) ([]viewBookmark, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []viewBookmark{}
+	for rows.Next() {
+		var b viewBookmark
+		if err = rows.Scan(&b.ID, &b.Title, &b.URL, &b.Folder, &b.Note, &b.Icon, &b.IconVersion); err != nil {
+			return nil, err
+		}
+		items = append(items, b)
+	}
+	return items, rows.Err()
 }
 
 func invalid(message string) error { return invalidLibrary{errors.New(message)} }
@@ -90,10 +111,16 @@ func readView(ctx context.Context, tx *sql.Tx, route, term string, offset int, e
 		return v, err
 	}
 	rows.Close()
-	// Only the presence of a saved icon enters list responses.
-	const fields = "SELECT b.id,b.title,b.url,b.folder,b.note,coalesce((SELECT CASE WHEN embedded=1 THEN '/api/icons/'||b.id ELSE value END FROM icons WHERE id=b.id),'') "
+	// Only icon metadata and safe version tokens enter list responses; never image bytes.
+	const fields = `SELECT b.id,b.title,b.url,b.folder,b.note,
+		CASE WHEN coalesce(i.embedded,0)=1 THEN '/api/icons/'||b.id ELSE coalesce(i.value,'') END,
+		CASE
+			WHEN coalesce(i.embedded,0)=1 THEN coalesce(s.embedded_version,'')
+			WHEN coalesce(s.cleared,0)=0 AND s.png IS NOT NULL AND length(s.png)>0 THEN coalesce(s.version,'')
+			ELSE ''
+		END `
 	if v.Route == "home" && term == "" {
-		v.Bookmarks, err = listBookmarks(ctx, tx, fields+"FROM pins p JOIN bookmarks b ON b.id=p.id ORDER BY p.pos,p.rowid")
+		v.Bookmarks, err = listViewBookmarks(ctx, tx, fields+"FROM pins p JOIN bookmarks b ON b.id=p.id LEFT JOIN icons i ON i.id=b.id LEFT JOIN icon_states s ON s.id=b.id ORDER BY p.pos,p.rowid")
 		for _, b := range v.Bookmarks {
 			v.Pins = append(v.Pins, b.ID)
 		}
@@ -110,7 +137,7 @@ func readView(ctx context.Context, tx *sql.Tx, route, term string, offset int, e
 		offset = ((v.ResultCount - 1) / pageSize) * pageSize
 	}
 	v.Offset = offset
-	v.Bookmarks, err = listBookmarks(ctx, tx, fields+"FROM bookmarks b"+filter+" ORDER BY b.pos,b.rowid LIMIT ? OFFSET ?", append(args, pageSize, offset)...)
+	v.Bookmarks, err = listViewBookmarks(ctx, tx, fields+"FROM bookmarks b LEFT JOIN icons i ON i.id=b.id LEFT JOIN icon_states s ON s.id=b.id"+filter+" ORDER BY b.pos,b.rowid LIMIT ? OFFSET ?", append(args, pageSize, offset)...)
 	if err != nil {
 		return v, err
 	}
@@ -190,21 +217,13 @@ func (app *App) view(w http.ResponseWriter, r *http.Request, _ ownerSession) {
 }
 
 func (app *App) icon(w http.ResponseWriter, r *http.Request, _ ownerSession) {
-	var value string
-	err := app.store.db.QueryRowContext(r.Context(), "SELECT value FROM icons WHERE id=? AND embedded=1", r.PathValue("id")).Scan(&value)
-	if errors.Is(err, sql.ErrNoRows) {
+	mime, image, ok, err := app.store.readIcon(r.Context(), r.PathValue("id"))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if !ok {
 		http.NotFound(w, r)
-		return
-	}
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	header, data, _ := strings.Cut(value, ",")
-	mime, _, _ := strings.Cut(strings.TrimPrefix(header, "data:"), ";")
-	image, err := base64.StdEncoding.DecodeString(data)
-	if err != nil {
-		fail(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", mime)

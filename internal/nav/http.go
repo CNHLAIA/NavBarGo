@@ -1,6 +1,7 @@
 package nav
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"database/sql"
@@ -27,6 +28,8 @@ type App struct {
 	loginMu       sync.Mutex
 	failures      int
 	failureWindow time.Time
+	icons         *iconService
+	handler       http.Handler
 }
 
 const sessionCookie = "navbargo_session"
@@ -45,6 +48,14 @@ func parseOrigin(rawURL string) (*url.URL, error) {
 }
 
 func Handler(store *Store, web fs.FS, publicURL, lanURL string) (http.Handler, error) {
+	return NewApp(store, web, publicURL, lanURL)
+}
+
+func NewApp(store *Store, web fs.FS, publicURL, lanURL string) (*App, error) {
+	return newAppWithFetcher(store, web, publicURL, lanURL, nil)
+}
+
+func newAppWithFetcher(store *Store, web fs.FS, publicURL, lanURL string, fetcher iconFetcher) (*App, error) {
 	public, err := parseOrigin(publicURL)
 	if err != nil {
 		return nil, fmt.Errorf("invalid public URL: %w", err)
@@ -69,7 +80,7 @@ func Handler(store *Store, web fs.FS, publicURL, lanURL string) (http.Handler, e
 		}
 		origins[lan.Host] = lan
 	}
-	app := &App{store: store, web: web, origins: origins}
+	app := &App{store: store, web: web, origins: origins, icons: newIconService(store, fetcher)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := store.db.PingContext(r.Context()); err != nil {
@@ -92,6 +103,10 @@ func Handler(store *Store, web fs.FS, publicURL, lanURL string) (http.Handler, e
 	mux.HandleFunc("POST /api/import", app.ownerAPI(app.importLibrary))
 	mux.HandleFunc("GET /api/view", app.ownerAPI(app.view))
 	mux.HandleFunc("GET /api/icons/{id}", app.ownerAPI(app.icon))
+	mux.HandleFunc("POST /api/icons/{id}/refresh", app.ownerAPI(app.refreshIcon))
+	mux.HandleFunc("GET /api/icon-jobs/preview", app.ownerAPI(app.previewIconJob))
+	mux.HandleFunc("POST /api/icon-jobs", app.ownerAPI(app.startIconJob))
+	mux.HandleFunc("GET /api/icon-jobs/current", app.ownerAPI(app.currentIconJob))
 	mux.HandleFunc("GET /api/library", app.ownerAPI(app.readLibrary))
 	mux.HandleFunc("PUT /api/library", app.ownerAPI(app.writeLibrary))
 	mux.HandleFunc("POST /api/library/delete", app.ownerAPI(app.deleteItems))
@@ -102,7 +117,7 @@ func Handler(store *Store, web fs.FS, publicURL, lanURL string) (http.Handler, e
 	mux.HandleFunc("DELETE /api/extension-keys/{id}", app.ownerAPI(app.deleteKey))
 	mux.HandleFunc("GET /api/extension/folders", app.extensionAPI(app.extensionFolders))
 	mux.HandleFunc("POST /api/extension/bookmarks", app.extensionAPI(app.extensionBookmark))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	app.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
@@ -112,7 +127,20 @@ func Handler(store *Store, web fs.FS, publicURL, lanURL string) (http.Handler, e
 			return
 		}
 		mux.ServeHTTP(w, r)
-	}), nil
+	})
+	return app, nil
+}
+
+func (app *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	app.handler.ServeHTTP(w, r)
+}
+
+func (app *App) StartIcons(ctx context.Context) error {
+	return app.icons.start(ctx)
+}
+
+func (app *App) StopIcons() {
+	app.icons.stop()
 }
 
 func writeJSON(w http.ResponseWriter, code int, value any) {
@@ -421,10 +449,11 @@ func (app *App) extensionBookmark(w http.ResponseWriter, r *http.Request) {
 		ID: rand.Text(), URL: request.URL, Title: request.Title, Folder: request.Folder,
 		Icon: capturedIconURL(request.Icon),
 	}
-	_, err := app.store.mutate(r.Context(), command{Kind: "create-bookmark", Item: item})
+	_, src, err := app.store.mutateWithIcon(r.Context(), command{Kind: "create-bookmark", Item: item})
 	if err != nil {
 		fail(w, err)
 		return
 	}
+	app.queueIcon(src)
 	writeJSON(w, http.StatusCreated, map[string]string{"id": item.ID})
 }

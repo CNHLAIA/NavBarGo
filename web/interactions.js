@@ -77,7 +77,7 @@ function modal(title, content, submitLabel, submit) {
   closeBookmarkPreview();
   form.innerHTML = `<div class="dialog-heading"><h2 id="dialog-title">${escapeHtml(title)}</h2>
     <button class="icon-button" data-close type="button" aria-label="关闭">×</button></div>
-    ${content}<p id="form-error" class="form-error" role="alert" hidden></p>
+    <div class="dialog-body">${content}<p id="form-error" class="form-error" role="alert" hidden></p></div>
     <div class="dialog-actions"><button class="secondary" data-close type="button">${submit ? "取消" : "关闭"}</button>
     ${submit ? `<button class="primary" type="submit">${escapeHtml(submitLabel)}</button>` : ""}</div>`;
   form.onsubmit = async (event) => {
@@ -92,8 +92,10 @@ function modal(title, content, submitLabel, submit) {
       const close = await submit(new FormData(form));
       if (close !== false) dialog.close();
     } catch (error) {
-      get("form-error").textContent = error.message;
-      get("form-error").hidden = false;
+      const errorEl = get("form-error");
+      errorEl.textContent = error.message;
+      errorEl.hidden = false;
+      errorEl.scrollIntoView?.({ block: "nearest" });
     } finally {
       delete form.dataset.busy;
       button.disabled = false;
@@ -120,31 +122,385 @@ function createBookmark({ title, url, folder, note = "", icon = "" }) {
 
 function openEditor(bookmark) {
   const active = currentPage();
-  const icon = bookmark?.icon || "";
-  const embeddedIcon = isEmbeddedIcon(icon) || (bookmark && icon === "/api/icons/" + bookmark.id);
+  const editorRevision = revision;
+  const origUrl = bookmark?.url || "";
+  const origParsedUrl = safeUrl(origUrl);
+  const origUrlHref = origParsedUrl?.href || origUrl.trim();
+  const origIcon = bookmark?.icon || "";
+  const hasEmbeddedIcon = hasEmbeddedBookmarkIcon(bookmark);
+  const origRemoteIconUrl = hasEmbeddedIcon ? "" : origIcon.trim();
+  const origRemoteIconUrlHref = origRemoteIconUrl ? (safeUrl(origRemoteIconUrl)?.href || origRemoteIconUrl) : "";
+  let currentIconVersion = isSafeIconVersion(bookmark?.iconVersion) ? bookmark.iconVersion : "";
+  let currentLocalSrc = localIconSrc(bookmark);
+  let uploadedDataUrl = "";
+  let uploadedFileName = "";
+  let uploadReadToken = 0;
+  let readingUploadFile = false;
+  let refreshingIcon = false;
+  let editorStale = false;
+  let feedbackMessage = "";
+  let feedbackIsError = false;
+  let lastPreviewKey = "";
+
+  const hasAnyIconInitially = Boolean(hasEmbeddedIcon || currentLocalSrc || origRemoteIconUrl);
+
   modal(bookmark ? "编辑书签" : "新增书签", `
-    <label>网址<input name="url" type="text" inputmode="url" placeholder="https://example.com" value="${escapeHtml(bookmark?.url || "")}" required autofocus></label>
-    <label>标题<input name="title" value="${escapeHtml(bookmark?.title || "")}" placeholder="留空时使用域名"></label>
-    <label>文件夹<select name="folder">${folderOptions(bookmark?.folder ?? (findFolder(active) ? active : ""))}</select></label>
-    <label>备注<textarea name="note" rows="3" placeholder="为什么收藏它？">${escapeHtml(bookmark?.note || "")}</textarea></label>
-    <label>网站图标网址（供导出使用）<input name="icon" type="text" inputmode="url" value="${embeddedIcon ? "" : escapeHtml(icon)}" placeholder="${embeddedIcon ? "已保留内嵌图标，填写网址可替换" : "导航页默认显示名称缩写"}"></label>
-    ${embeddedIcon ? '<label class="check"><input name="resetIcon" type="checkbox"> 清除内嵌图标，显示名称缩写</label>' : ""}
-    <label class="check"><input name="pinned" type="checkbox" ${library.pins.includes(bookmark?.id) ? "checked" : ""}> 置顶到首页</label>
-    ${bookmark ? `<div class="editor-tools"><button class="secondary" data-command="copy" data-id="${bookmark.id}" type="button">复制网址</button>
-    <button class="secondary" data-command="bookmark-up" data-id="${bookmark.id}" type="button">上移</button>
-    <button class="secondary" data-command="bookmark-down" data-id="${bookmark.id}" type="button">下移</button>
-    <button class="secondary danger" data-command="delete" data-id="${bookmark.id}" type="button">删除</button></div>` : ""}`, "保存书签", async (data) => {
-    const custom = data.get("icon").trim();
-    if (custom && !safeUrl(custom)) throw new Error("图标网址需要使用 HTTP 或 HTTPS。");
+    <label>网址<input name="url" type="text" inputmode="url" placeholder="https://example.com" value="${escapeHtml(origUrl)}" required autofocus></label>
+    <div class="editor-row-2">
+      <label>标题<input name="title" value="${escapeHtml(bookmark?.title || "")}" placeholder="留空使用域名"></label>
+      <label>文件夹<select name="folder">${folderOptions(bookmark?.folder ?? (findFolder(active) ? active : ""))}</select></label>
+    </div>
+    <label>备注<textarea name="note" rows="2" placeholder="可选备注">${escapeHtml(bookmark?.note || "")}</textarea></label>
+    <section class="editor-icon-panel" aria-label="网站图标">
+      <div class="editor-icon-row">
+        <div class="editor-icon-preview" id="editor-icon-preview"></div>
+        <div class="editor-icon-main">
+          <p class="editor-icon-status" id="editor-icon-status"></p>
+          <div class="editor-icon-actions">
+            ${bookmark && !hasEmbeddedIcon ? `<button class="secondary" type="button" id="editor-icon-refresh">${currentLocalSrc ? "刷新图标" : "获取图标"}</button>` : ""}
+            <button class="secondary" type="button" id="editor-upload-trigger">上传图标</button>
+            <input name="iconFile" id="editor-icon-file" class="sr-only" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/x-icon,.ico" tabindex="-1">
+          </div>
+        </div>
+      </div>
+      <div class="editor-upload-staged" id="editor-upload-staged" hidden>
+        <span id="editor-upload-name"></span>
+        <button class="secondary" type="button" id="editor-upload-cancel">取消上传</button>
+      </div>
+      <p id="editor-icon-feedback" class="dialog-copy editor-icon-feedback" role="status" hidden></p>
+      <details class="editor-icon-more" id="editor-icon-more" ${origRemoteIconUrl ? "open" : ""}>
+        <summary>图标网址与更多设置</summary>
+        <div class="editor-icon-more-body">
+          <label>网站图标网址<input name="icon" type="text" inputmode="url" value="${escapeHtml(origRemoteIconUrl)}" placeholder="${hasEmbeddedIcon ? "填写新网址可替换内嵌图标" : "留空按站点获取，或填写图片网址"}"></label>
+          <fieldset class="icon-cross-origin" id="editor-cross-origin" hidden>
+            <legend>网址已跨站变更，如何处理旧图标网址？</legend>
+            <label class="check"><input type="radio" name="crossOriginIcon" value="keep"> 保留旧图标网址</label>
+            <label class="check"><input type="radio" name="crossOriginIcon" value="clear"> 清除旧图标网址</label>
+          </fieldset>
+          <label class="check" id="editor-reset-icon-wrap"><input name="resetIcon" type="checkbox"> <span id="editor-reset-icon-label">${hasAnyIconInitially ? "清除图标并停用自动补图" : "停用自动补图（仅显示名称缩写）"}</span></label>
+        </div>
+      </details>
+    </section>
+    <div class="editor-meta-row">
+      <label class="check"><input name="pinned" type="checkbox" ${library.pins.includes(bookmark?.id) ? "checked" : ""}> 置顶到首页</label>
+      ${bookmark ? `<div class="editor-tools"><button class="secondary" data-command="copy" data-id="${bookmark.id}" type="button">复制网址</button>
+      <button class="secondary" data-command="bookmark-up" data-id="${bookmark.id}" type="button">上移</button>
+      <button class="secondary" data-command="bookmark-down" data-id="${bookmark.id}" type="button">下移</button>
+      <button class="secondary danger" data-command="delete" data-id="${bookmark.id}" type="button">删除</button></div>` : ""}
+    </div>`, "保存书签", async (data) => {
+    if (readingUploadFile) throw new Error("正在读取上传图片，请稍候再保存。");
+    if (editorStale || editorRevision !== revision) throw new Error("收藏已更新，请重新打开并确认");
+    const rawUrl = String(data.get("url") ?? "");
+    const parsedUrl = safeUrl(rawUrl);
+    if (!parsedUrl) throw new Error("请输入以 http:// 或 https:// 开头的有效网址。");
+
+    let iconValue = "";
+    let iconAction;
+    let keepIcon = false;
+
+    if (uploadedDataUrl) {
+      iconValue = uploadedDataUrl;
+      iconAction = "upload";
+    } else if (data.has("resetIcon")) {
+      iconValue = "";
+      iconAction = "clear";
+    } else {
+      const custom = String(data.get("icon") ?? "").trim();
+      if (custom && !safeUrl(custom)) throw new Error("图标网址需要使用 HTTP 或 HTTPS。");
+      const customHref = custom ? safeUrl(custom).href : "";
+      if (!bookmark) {
+        if (customHref) {
+          iconValue = customHref;
+          iconAction = "set";
+        }
+      } else if (!crossOriginBox.hidden) {
+        const choice = data.get("crossOriginIcon");
+        if (!choice) throw new Error("目标网址已更换站点，请先选择保留或清除旧图标网址。");
+        if (choice === "clear") {
+          iconValue = "";
+          iconAction = "clear";
+        } else {
+          iconValue = origRemoteIconUrlHref;
+          iconAction = "keep";
+        }
+      } else if (hasEmbeddedIcon) {
+        if (customHref) {
+          iconValue = customHref;
+          iconAction = "set";
+        } else {
+          iconValue = "";
+          iconAction = "keep";
+          keepIcon = true;
+        }
+      } else if (customHref) {
+        iconValue = customHref;
+        iconAction = origRemoteIconUrl && customHref === origRemoteIconUrlHref ? "keep" : "set";
+      } else {
+        iconValue = "";
+        iconAction = origRemoteIconUrl ? "clear" : "keep";
+      }
+    }
+
     const updated = createBookmark({
-      title: data.get("title"), url: data.get("url"), folder: data.get("folder"), note: data.get("note").trim(),
-      icon: custom ? safeUrl(custom).href : "",
+      title: String(data.get("title") ?? ""),
+      url: parsedUrl.href,
+      folder: String(data.get("folder") ?? ""),
+      note: String(data.get("note") ?? "").trim(),
+      icon: iconValue,
     });
     if (bookmark) updated.id = bookmark.id;
-    await sendCommand({kind: bookmark ? "edit-bookmark" : "create-bookmark", item: updated,
-      keepIcon: Boolean(embeddedIcon && !custom && !data.has("resetIcon")), pinned: data.has("pinned")},
-      {message: `已保存到${folderPath(updated.folder)}`});
+    const payload = {
+      kind: bookmark ? "edit-bookmark" : "create-bookmark",
+      item: updated,
+      keepIcon,
+      pinned: data.has("pinned"),
+    };
+    if (iconAction) payload.iconAction = iconAction;
+    await sendCommand(payload, { expectedRevision: editorRevision, message: `已保存到${folderPath(updated.folder)}` });
   });
+
+  const urlInput = form.elements.url;
+  const titleInput = form.elements.title;
+  const iconInput = form.elements.icon;
+  const fileInput = form.elements.iconFile;
+  const resetCheckbox = form.elements.resetIcon || null;
+  const resetLabel = get("editor-reset-icon-label");
+  const iconMore = get("editor-icon-more");
+  const previewBox = get("editor-icon-preview");
+  const statusEl = get("editor-icon-status");
+  const feedbackEl = get("editor-icon-feedback");
+  const refreshBtn = get("editor-icon-refresh");
+  const uploadTrigger = get("editor-upload-trigger");
+  const crossOriginBox = get("editor-cross-origin");
+  const uploadStaged = get("editor-upload-staged");
+  const uploadName = get("editor-upload-name");
+  const uploadCancel = get("editor-upload-cancel");
+  const submitBtn = form.querySelector('[type="submit"]');
+
+  dialog.addEventListener("close", () => {
+    uploadReadToken++;
+    readingUploadFile = false;
+  }, { once: true });
+
+  previewBox.addEventListener("load", (event) => {
+    if (event.target.matches?.(".site-favicon")) {
+      event.target.parentElement?.classList.toggle("has-favicon", event.target.naturalWidth > 0);
+    }
+  }, true);
+  previewBox.addEventListener("error", (event) => {
+    if (event.target.matches?.(".site-favicon")) {
+      event.target.parentElement?.classList.remove("has-favicon");
+    }
+  }, true);
+
+  function hasUnsavedIconOrUrlChange() {
+    if (!bookmark) return false;
+    const parsedUrl = safeUrl(urlInput.value.trim());
+    const urlChanged = !parsedUrl || parsedUrl.href !== origUrlHref;
+    const rawIcon = iconInput.value.trim();
+    const iconChanged = hasEmbeddedIcon
+      ? rawIcon !== ""
+      : (rawIcon ? (safeUrl(rawIcon)?.href || rawIcon) : "") !== origRemoteIconUrlHref;
+    return urlChanged || iconChanged || Boolean(uploadedDataUrl) || readingUploadFile || Boolean(resetCheckbox?.checked);
+  }
+
+  function updateIconUI() {
+    const clearing = Boolean(resetCheckbox?.checked);
+    const hasUploadOrReading = Boolean(uploadedDataUrl) || readingUploadFile;
+    iconInput.disabled = hasUploadOrReading || clearing;
+    uploadTrigger.disabled = refreshingIcon || readingUploadFile || editorStale;
+    if (submitBtn && !form.dataset.busy) {
+      submitBtn.disabled = readingUploadFile || refreshingIcon;
+    }
+
+    uploadStaged.hidden = !hasUploadOrReading;
+    if (readingUploadFile) {
+      uploadName.textContent = "正在读取图片…";
+    } else if (uploadedDataUrl) {
+      uploadName.textContent = `${uploadedFileName}（保存后替换原图标）`;
+    }
+
+    if (resetLabel) {
+      const hasAny = Boolean(hasEmbeddedIcon || currentLocalSrc || origRemoteIconUrl);
+      resetLabel.textContent = hasAny ? "清除图标并停用自动补图" : "停用自动补图（仅显示名称缩写）";
+    }
+
+    const parsedUrl = safeUrl(urlInput.value.trim());
+    const rawIcon = iconInput.value.trim();
+    const currentIconNorm = rawIcon ? (safeUrl(rawIcon)?.href || rawIcon) : "";
+    const crossOrigin = Boolean(
+      bookmark && !hasEmbeddedIcon && origRemoteIconUrl &&
+      parsedUrl && origParsedUrl && parsedUrl.origin !== origParsedUrl.origin &&
+      !hasUploadOrReading && !clearing && currentIconNorm === origRemoteIconUrlHref
+    );
+    crossOriginBox.hidden = !crossOrigin;
+    if (crossOrigin) iconMore.open = true;
+    else {
+      for (const radio of crossOriginBox.querySelectorAll('input[name="crossOriginIcon"]')) radio.checked = false;
+    }
+
+    const previewTitle = titleInput.value.trim() || domain(urlInput.value) || bookmark?.title || "?";
+    const previewSrc = uploadedDataUrl ? uploadedDataUrl : (clearing ? "" : currentLocalSrc);
+    const previewInitials = Array.from(previewTitle).slice(0, 2).join("").toUpperCase();
+    const previewKey = `${previewInitials}\n${previewSrc}`;
+    if (previewKey !== lastPreviewKey) {
+      lastPreviewKey = previewKey;
+      const img = previewSrc
+        ? `<img class="site-favicon" src="${escapeHtml(previewSrc)}" alt="" decoding="async">`
+        : "";
+      previewBox.innerHTML = `<span class="site-badge" aria-hidden="true"><span class="site-badge-label">${escapeHtml(previewInitials)}</span>${img}</span>`;
+    }
+
+    if (readingUploadFile) {
+      statusEl.textContent = "正在读取上传图片…";
+    } else if (uploadedDataUrl) {
+      statusEl.textContent = "已选新图片，保存后替换原图标";
+    } else if (clearing) {
+      statusEl.textContent = "保存后停用图标，显示名称缩写";
+    } else if (hasEmbeddedIcon) {
+      statusEl.textContent = "内嵌图标（不会被自动覆盖）";
+    } else if (currentLocalSrc) {
+      statusEl.textContent = "已缓存图标";
+    } else if (bookmark) {
+      statusEl.textContent = "名称缩写";
+    } else {
+      statusEl.textContent = "保存后尝试获取公网图标，也可上传";
+    }
+
+    const unsaved = hasUnsavedIconOrUrlChange();
+    if (refreshBtn) {
+      refreshBtn.disabled = refreshingIcon || readingUploadFile || editorStale || unsaved;
+      refreshBtn.textContent = refreshingIcon ? "获取中…" : (currentLocalSrc ? "刷新图标" : "获取图标");
+    }
+
+    if (feedbackMessage) {
+      feedbackEl.textContent = feedbackMessage;
+      feedbackEl.classList.toggle("form-error", feedbackIsError);
+      feedbackEl.setAttribute("role", feedbackIsError ? "alert" : "status");
+      feedbackEl.hidden = false;
+    } else if (refreshBtn && unsaved && !refreshingIcon && !readingUploadFile) {
+      feedbackEl.textContent = "网址或图标已改动，请先保存后再获取。";
+      feedbackEl.classList.remove("form-error");
+      feedbackEl.setAttribute("role", "status");
+      feedbackEl.hidden = false;
+    } else {
+      feedbackEl.hidden = true;
+    }
+  }
+
+  urlInput.addEventListener("input", () => {
+    if (!feedbackIsError) feedbackMessage = "";
+    updateIconUI();
+  });
+  titleInput.addEventListener("input", updateIconUI);
+  iconInput.addEventListener("input", () => {
+    if (!feedbackIsError) feedbackMessage = "";
+    updateIconUI();
+  });
+
+  uploadTrigger.addEventListener("click", () => {
+    if (!uploadTrigger.disabled) fileInput.click();
+  });
+
+  fileInput.addEventListener("change", async () => {
+    const file = fileInput.files?.[0];
+    const readToken = ++uploadReadToken;
+    feedbackMessage = "";
+    feedbackIsError = false;
+    uploadedDataUrl = "";
+    uploadedFileName = "";
+    if (!file) {
+      readingUploadFile = false;
+      updateIconUI();
+      return;
+    }
+    readingUploadFile = true;
+    updateIconUI();
+    try {
+      const dataUrl = await readIconUploadFile(file);
+      if (readToken !== uploadReadToken || !dialog.open) return;
+      uploadedDataUrl = dataUrl;
+      uploadedFileName = file.name;
+      if (resetCheckbox) resetCheckbox.checked = false;
+    } catch (error) {
+      if (readToken !== uploadReadToken || !dialog.open) return;
+      fileInput.value = "";
+      uploadedDataUrl = "";
+      uploadedFileName = "";
+      feedbackMessage = error.message;
+      feedbackIsError = true;
+    } finally {
+      if (readToken === uploadReadToken && dialog.open) {
+        readingUploadFile = false;
+        updateIconUI();
+      }
+    }
+  });
+
+  uploadCancel.addEventListener("click", () => {
+    uploadReadToken++;
+    readingUploadFile = false;
+    fileInput.value = "";
+    uploadedDataUrl = "";
+    uploadedFileName = "";
+    feedbackMessage = "";
+    feedbackIsError = false;
+    updateIconUI();
+    uploadTrigger.focus();
+  });
+
+  resetCheckbox?.addEventListener("change", () => {
+    if (resetCheckbox.checked) {
+      uploadReadToken++;
+      readingUploadFile = false;
+      fileInput.value = "";
+      uploadedDataUrl = "";
+      uploadedFileName = "";
+    }
+    feedbackMessage = "";
+    feedbackIsError = false;
+    updateIconUI();
+  });
+
+  refreshBtn?.addEventListener("click", async () => {
+    if (refreshingIcon || readingUploadFile || editorStale || form.dataset.busy || hasUnsavedIconOrUrlChange()) return;
+    refreshingIcon = true;
+    form.dataset.busy = "true";
+    if (submitBtn) submitBtn.disabled = true;
+    feedbackMessage = "";
+    feedbackIsError = false;
+    updateIconUI();
+    try {
+      await sessionReady;
+      const result = await navAPI.refreshIcon(bookmark.id, editorRevision);
+      if (!isSafeIconVersion(result?.iconVersion)) throw new Error("服务端返回了无效的图标版本");
+      currentIconVersion = result.iconVersion;
+      currentLocalSrc = localIconSrc({ id: bookmark.id, iconVersion: currentIconVersion });
+      feedbackMessage = "图标已更新";
+      feedbackIsError = false;
+      await reloadIconsView();
+      if (revision !== editorRevision) {
+        editorStale = true;
+        feedbackMessage = "图标已更新，但收藏已在其他位置修改，请重新打开编辑后再保存";
+        feedbackIsError = true;
+      }
+    } catch (error) {
+      feedbackMessage = error.message || "获取图标失败，已保留原图标";
+      feedbackIsError = true;
+      if (error.status === 409) {
+        editorStale = true;
+        feedbackMessage = error.message || "收藏已在其他位置更新，请关闭并重新打开编辑窗口";
+        await reloadIconsView().catch(() => {});
+      }
+    } finally {
+      refreshingIcon = false;
+      delete form.dataset.busy;
+      if (submitBtn) submitBtn.disabled = readingUploadFile;
+      updateIconUI();
+    }
+  });
+
+  updateIconUI();
 }
 
 function openFolderEditor(folder, parent = "") {
@@ -834,7 +1190,14 @@ view.addEventListener("change", (event) => {
 });
 
 view.addEventListener("load", (event) => {
-  if (event.target.matches(".site-favicon")) event.target.parentElement.classList.add("has-favicon");
+  if (event.target.matches?.(".site-favicon")) {
+    event.target.parentElement?.classList.toggle("has-favicon", event.target.naturalWidth > 0);
+  }
+}, true);
+view.addEventListener("error", (event) => {
+  if (event.target.matches?.(".site-favicon")) {
+    event.target.parentElement?.classList.remove("has-favicon");
+  }
 }, true);
 
 get("add").addEventListener("click", () => { if (pageData) openEditor(); });
@@ -849,6 +1212,7 @@ get("refresh").addEventListener("click", async () => {
   }
 });
 get("new-folder").addEventListener("click", () => { if (pageData) openFolderEditor(); });
+get("icon-backfill-open").addEventListener("click", () => { if (pageData) openIconBackfill(); });
 get("transfer-open").addEventListener("click", () => { if (pageData) openTransfer(); });
 get("extension-open").addEventListener("click", () => openExtensionAccess().catch((error) => showToast(error.message)));
 get("logout").addEventListener("click", async () => {
